@@ -103,12 +103,12 @@ $script:Mode = $Mode
 $script:AssumeYes = [bool]$Yes
 $script:ApplyConfirmed = $false
 
-$RunId     = Get-Date -Format 'yyyyMMdd-HHmmss'
-$WorkDir   = Join-Path $env:SystemDrive 'harden-toolkit'
-$BackupDir = Join-Path $WorkDir "backups\$RunId"
-$LogFile   = Join-Path $WorkDir "harden-$RunId.log"
-$ReportFile = Join-Path $WorkDir "findings-$RunId.txt"
-New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
+$AuditRunStamp     = Get-Date -Format 'yyyyMMdd-HHmmss'
+$ToolkitOutputDirectory   = Join-Path $env:SystemDrive 'harden-toolkit'
+$PolicyBackupDirectory = Join-Path $ToolkitOutputDirectory "backups\$AuditRunStamp"
+$ActivityLogPath   = Join-Path $ToolkitOutputDirectory "harden-$AuditRunStamp.log"
+$FindingsReportPath = Join-Path $ToolkitOutputDirectory "findings-$AuditRunStamp.txt"
+New-Item -ItemType Directory -Path $PolicyBackupDirectory -Force | Out-Null
 
 $script:Results = New-Object System.Collections.Generic.List[object]
 $script:CurrentSection = 'setup'
@@ -119,7 +119,7 @@ $script:Me = $env:USERNAME
 # Output helpers
 # ---------------------------------------------------------------------------
 function Write-HardenLog([string]$Text) {
-    Add-Content -Path $LogFile -Value ('{0} {1}' -f (Get-Date -Format 'HH:mm:ss'), $Text) -ErrorAction SilentlyContinue
+    Add-Content -Path $ActivityLogPath -Value ('{0} {1}' -f (Get-Date -Format 'HH:mm:ss'), $Text) -ErrorAction SilentlyContinue
 }
 function Write-Info([string]$Text) { Write-Host "  * $Text" -ForegroundColor Cyan; Write-HardenLog "INFO   $Text" }
 function Write-Why([string]$Text)  { Write-Host "      why: $Text" -ForegroundColor DarkGray; Write-HardenLog "WHY    $Text" }
@@ -138,11 +138,11 @@ function Add-Result([string]$Status, [string]$Text) {
     Write-Host ('  [{0,-7}] {1}' -f $Status, $Text) -ForegroundColor $color
     Write-HardenLog "$Status $Text"
     if ($Status -in @('REVIEW', 'FAILED', 'WOULD')) {
-        Add-Content -Path $ReportFile -Value ('- [ ] {0,-7} ({1}) {2}' -f $Status, $script:CurrentSection, $Text)
+        Add-Content -Path $FindingsReportPath -Value ('- [ ] {0,-7} ({1}) {2}' -f $Status, $script:CurrentSection, $Text)
     }
 }
 function Add-ReportDetail([string[]]$Lines) {
-    foreach ($l in $Lines) { Add-Content -Path $ReportFile -Value "        $l" }
+    foreach ($l in $Lines) { Add-Content -Path $FindingsReportPath -Value "        $l" }
 }
 function Show-List([object[]]$Items, [int]$Max = 15) {
     $items = @($Items)
@@ -151,7 +151,7 @@ function Show-List([object[]]$Items, [int]$Max = 15) {
         $i++
         if ($i -le $Max) { Write-Host "          $item" -ForegroundColor DarkGray }
     }
-    if ($items.Count -gt $Max) { Write-Host ("          ... and {0} more (full list in {1})" -f ($items.Count - $Max), $ReportFile) -ForegroundColor DarkGray }
+    if ($items.Count -gt $Max) { Write-Host ("          ... and {0} more (full list in {1})" -f ($items.Count - $Max), $FindingsReportPath) -ForegroundColor DarkGray }
     Add-ReportDetail ($items | ForEach-Object { "$_" })
 }
 
@@ -198,7 +198,7 @@ function Backup-RegKey([string]$Path) {
     if ($script:BackedUpKeys.ContainsKey($Path)) { return }
     $script:BackedUpKeys[$Path] = $true
     if (-not (Test-Path $Path)) { return }
-    $file = Join-Path $BackupDir (('reg-' + ($Path -replace '[\\/:*?"<>| ]', '_')) + '.reg')
+    $file = Join-Path $PolicyBackupDirectory (('reg-' + ($Path -replace '[\\/:*?"<>| ]', '_')) + '.reg')
     & reg.exe export (ConvertTo-RegExePath $Path) $file /y 2>&1 | Out-Null
 }
 function Get-RegValue([string]$Path, [string]$Name) {
@@ -244,7 +244,7 @@ function Remove-RegValue([string]$Path, [string]$Name, [string]$Description) {
 # Local security policy helpers (secedit)
 # ---------------------------------------------------------------------------
 function Get-SecPolicy {
-    $file = Join-Path $env:TEMP "harden-secpol-$RunId.inf"
+    $file = Join-Path $env:TEMP "harden-secpol-$AuditRunStamp.inf"
     & secedit.exe /export /cfg $file /quiet 2>&1 | Out-Null
     $policy = @{}
     $section = ''
@@ -258,7 +258,7 @@ function Get-SecPolicy {
 }
 
 function Backup-SecPolicy {
-    $file = Join-Path $BackupDir 'secpol-before.inf'
+    $file = Join-Path $PolicyBackupDirectory 'secpol-before.inf'
     if (-not (Test-Path $file)) { & secedit.exe /export /cfg $file /quiet 2>&1 | Out-Null }
 }
 
@@ -281,8 +281,8 @@ function Set-SecPolicy([string]$Section, [System.Collections.IDictionary]$Wanted
     }) -join '; '
     if ($script:Mode -eq 'Audit') { Add-Result 'WOULD' "$Description -> $changes"; return $true }
     Backup-SecPolicy
-    $inf = Join-Path $env:TEMP "harden-apply-$RunId.inf"
-    $db  = Join-Path $env:TEMP "harden-apply-$RunId.sdb"
+    $inf = Join-Path $env:TEMP "harden-apply-$AuditRunStamp.inf"
+    $db  = Join-Path $env:TEMP "harden-apply-$AuditRunStamp.sdb"
     $lines = @('[Unicode]', 'Unicode=yes', '[Version]', 'signature="$CHICAGO$"', 'Revision=1', "[$Section]")
     foreach ($k in $diff.Keys) { $lines += "$k = $($diff[$k])" }
     $lines | Out-File -FilePath $inf -Encoding Unicode -Force
@@ -709,11 +709,11 @@ function Update-DomainPasswordPolicy([System.Collections.IDictionary]$Wanted) {
     if ($changed.Count -eq 0) { Add-Result 'OK' 'Default Domain Policy GPO already has these password settings'; return }
     if ($script:Mode -eq 'Audit') { Add-Result 'WOULD' "Default Domain Policy GPO -> $($changed -join '; ')"; return }
     try {
-        Copy-Item $inf (Join-Path $BackupDir 'DefaultDomainPolicy-GptTmpl.inf') -Force
+        Copy-Item $inf (Join-Path $PolicyBackupDirectory 'DefaultDomainPolicy-GptTmpl.inf') -Force
         $lines | Out-File -FilePath $inf -Encoding Unicode -Force
         # Bump the GPO version (computer part) in GPT.INI and in Active Directory so every DC re-applies it.
         $gptIni = Join-Path $gpoDir 'GPT.INI'
-        Copy-Item $gptIni (Join-Path $BackupDir 'DefaultDomainPolicy-GPT.INI') -Force
+        Copy-Item $gptIni (Join-Path $PolicyBackupDirectory 'DefaultDomainPolicy-GPT.INI') -Force
         $gpt = Get-Content $gptIni
         $ver = 0
         foreach ($l in $gpt) { if ($l -match '^\s*Version\s*=\s*(\d+)') { $ver = [int64]$Matches[1] } }
@@ -1521,7 +1521,7 @@ function Invoke-Backdoors {
                 Add-Result 'REVIEW' "SUSPICIOUS startup item: $($f.FullName) -> $target"
                 if (Confirm-Step "Delete $($f.Name)?" 'y') {
                     $path = $f.FullName
-                    Copy-Item -LiteralPath $path -Destination $BackupDir -Force -ErrorAction SilentlyContinue
+                    Copy-Item -LiteralPath $path -Destination $PolicyBackupDirectory -Force -ErrorAction SilentlyContinue
                     Invoke-Fix "Deleted startup item $path" { Remove-Item -LiteralPath $path -Force -ErrorAction Stop } | Out-Null
                 }
             } else { Add-Result 'REVIEW' "Startup item: $($f.FullName) -> $target" }
@@ -1539,7 +1539,7 @@ function Invoke-Backdoors {
             Add-Result 'REVIEW' "SUSPICIOUS scheduled task $($t.TaskPath)$($t.TaskName): $actions"
             if (Confirm-Step "Delete scheduled task '$($t.TaskName)'?" 'y') {
                 $tn = $t.TaskName; $tp = $t.TaskPath
-                try { Export-ScheduledTask -TaskName $tn -TaskPath $tp | Out-File (Join-Path $BackupDir ("task-" + ($tn -replace '[\\/:*?"<>|]', '_') + '.xml')) } catch { Write-HardenLog "skipped: $($_.Exception.Message)" }
+                try { Export-ScheduledTask -TaskName $tn -TaskPath $tp | Out-File (Join-Path $PolicyBackupDirectory ("task-" + ($tn -replace '[\\/:*?"<>|]', '_') + '.xml')) } catch { Write-HardenLog "skipped: $($_.Exception.Message)" }
                 Invoke-Fix "Deleted scheduled task $tp$tn" { Unregister-ScheduledTask -TaskName $tn -TaskPath $tp -Confirm:$false -ErrorAction Stop } | Out-Null
             }
         } elseif (-not $isMs) {
@@ -1671,7 +1671,7 @@ function Invoke-Backdoors {
         if (Confirm-Step 'Comment out these lines in the hosts file?' 'y') {
             $newLines = $lines; $badIdx = $bad
             Invoke-Fix 'Disabled unusual hosts file entries' {
-                Copy-Item $hosts (Join-Path $BackupDir 'hosts') -Force
+                Copy-Item $hosts (Join-Path $PolicyBackupDirectory 'hosts') -Force
                 for ($j = 0; $j -lt $newLines.Count; $j++) { if ($badIdx -contains $j) { $newLines[$j] = "# disabled by harden.ps1: $($newLines[$j])" } }
                 Set-Content -Path $hosts -Value $newLines -Encoding ASCII -ErrorAction Stop
             } | Out-Null
@@ -1972,9 +1972,9 @@ function Show-Summary {
         foreach ($r in @($script:Results | Where-Object { $_.Status -eq 'FAILED' })) { Write-Host "    - $($r.Text)" -ForegroundColor Red }
     }
     Write-Host ''
-    Write-Host "  Your to-do list (REVIEW items): $ReportFile"
-    Write-Host "  Full log:                       $LogFile"
-    Write-Host "  Backups of changed settings:    $BackupDir"
+    Write-Host "  Your to-do list (REVIEW items): $FindingsReportPath"
+    Write-Host "  Full log:                       $ActivityLogPath"
+    Write-Host "  Backups of changed settings:    $PolicyBackupDirectory"
     Write-Host ''
     Write-Host '  NEXT: open the Scoring Report on the desktop, then work through the REVIEW items'
     Write-Host '  and the checklist for this OS (docs\checklists\).'
@@ -1985,7 +1985,7 @@ function Invoke-Section([string]$Id) {
     if (-not $s) { Write-Warn "Unknown section '$Id' (use -List)"; return }
     $script:CurrentSection = $s.Id
     Write-Header ("{0}   [{1}]" -f $s.Title, $script:Mode.ToUpper())
-    Add-Content -Path $ReportFile -Value "`r`n## $($s.Title)`r`n"
+    Add-Content -Path $FindingsReportPath -Value "`r`n## $($s.Title)`r`n"
     try { & $s.Fn } catch { Add-Result 'FAILED' "Section stopped early - $($_.Exception.Message)" }
     $script:CurrentSection = 'setup'
 }
@@ -2033,7 +2033,7 @@ function Show-Menu {
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
-Set-Content -Path $ReportFile -Value ("# Findings report - {0}`r`n# REVIEW items need a human decision. WOULD = audit mode found something to fix." -f (Get-Date))
+Set-Content -Path $FindingsReportPath -Value ("# Findings report - {0}`r`n# REVIEW items need a human decision. WOULD = audit mode found something to fix." -f (Get-Date))
 Write-Host ''
 Write-Host " CyberPatriot Toolkit - Windows hardening v$ScriptVersion" -ForegroundColor Cyan
 $role = if ($script:IsDC) { 'Domain Controller' } elseif ($script:IsServer) { 'Server' } else { 'Workstation' }
